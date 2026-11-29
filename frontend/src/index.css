@@ -393,9 +393,9 @@ body {
   color: #087f77;
 }
 .button.danger {
-  /* 흰 글자 대비 5.27:1(#52, 예전 #e5484d는 3.91:1). */
-  border-color: #cd2b31;
-  background: #cd2b31;
+  /* 흰 글자 대비 5.56:1(#52, 예전 #e5484d는 3.91:1). 디자인 시스템 error 색(도희 11/29). */
+  border-color: #b63e4b;
+  background: #b63e4b;
 }
 .text-button {
   font-size: 13px;
