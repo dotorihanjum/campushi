@@ -327,8 +327,9 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
       <Screen
         foot={700}
         footer={
+          // 졸업하면 졸업증명서만 준다. 성적표는 체험 탭의 증명서 보기에서 따로 본다(#128, 11/26 회의).
           result.graduated ? (
-            <FilledButton onClick={settled(() => nav.replace("grades", undefined, "fade"))}>성적표와 졸업증명서 받기</FilledButton>
+            <FilledButton onClick={settled(() => nav.replace("diploma", undefined, "fade"))}>졸업증명서 받기</FilledButton>
           ) : (
             <>
               <div className="absolute inset-x-[20px] top-[708px] flex h-[36px] items-center justify-end">
@@ -379,7 +380,7 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
           >
             <p style={delay(0.2)}>
               {result.graduated
-                ? `${d.name} 체험 과정을 모두 마쳤어요. 성적표와 졸업증명서를 받아요.`
+                ? `${d.name} 체험 과정을 모두 마쳤어요. 졸업증명서를 받아요. 성적표는 체험 탭의 증명서 보기에서 볼 수 있어요.`
                 : result.opened
                   ? `${result.opened[0] - 1}학년 필수과목을 모두 ${PASS_GRADE} 이상으로 이수했어요. 이제 ${result.opened.at(-1)}학년 과목까지 들을 수 있어요.` +
                     (result.opened.length > 1 ? ` ${result.opened.slice(0, -1).join("·")}학년은 체험이 있는 필수과목이 아직 없어 함께 열렸어요.` : "")
