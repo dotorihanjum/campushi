@@ -40,8 +40,9 @@ export function creditAgainAt(last, now = Date.now()) {
   return again > now ? again : 0;
 }
 // 한국 시간으로 "12월 8일 오후 11시 5분"처럼 쓴다(#123). 기기 시간대와 상관없이 같은 글이 나오게 UTC+9로 직접 센다.
+// 분 아래는 올린다: 01:08:20이면 "1시 9분"이라 적힌 시각에 다시 이수하면 반드시 받는다.
 export function kstDateTimeText(ms) {
-  const t = new Date(ms + 9 * 60 * 60 * 1000);
+  const t = new Date(Math.ceil(ms / 60000) * 60000 + 9 * 60 * 60 * 1000);
   const hour = t.getUTCHours();
   const minute = t.getUTCMinutes();
   const h12 = hour % 12 === 0 ? 12 : hour % 12;

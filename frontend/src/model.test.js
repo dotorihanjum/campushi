@@ -592,4 +592,7 @@ test("7일 안내는 다시 받을 수 있는 날짜로 쓴다: 마지막 지급
   assert.equal(kstDateTimeText(Date.UTC(2026, 11, 31, 16, 30)), "1월 1일 오전 1시 30분");
   assert.equal(kstDateTimeText(Date.UTC(2026, 11, 31, 3, 0)), "12월 31일 오후 12시");
   assert.equal(kstDateTimeText(Date.UTC(2026, 11, 30, 15, 0)), "12월 31일 오전 12시");
+  // 분 아래는 올린다(적힌 시각에 다시 이수하면 반드시 받는다).
+  assert.equal(kstDateTimeText(Date.UTC(2026, 11, 30, 16, 8, 20)), "12월 31일 오전 1시 9분");
+  assert.equal(kstDateTimeText(Date.UTC(2026, 11, 30, 16, 59, 1)), "12월 31일 오전 2시");
 });
