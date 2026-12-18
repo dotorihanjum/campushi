@@ -2,7 +2,7 @@
 import { Component, Suspense, useEffect, useId, useRef, useState } from "react";
 import { yearCharacter } from "../assets.js";
 import { delay, FilledButton, Header, Screen } from "../ui.jsx";
-import { YEARS, completeCourse, courseKey, creditWaitDays, CREDIT_COOLDOWN_DAYS, gameOf, isRequired, kindOf, labFor, progressOf, recordOf, savePlay, serverCreditOf, yearOf } from "../model.js";
+import { YEARS, completeCourse, courseKey, creditAgainAt, CREDIT_COOLDOWN_DAYS, gameOf, isRequired, kindOf, labFor, progressOf, recordOf, kstDateTimeText, savePlay, serverCreditOf, yearOf } from "../model.js";
 import { gradeOf, passes, PASS, PASS_GRADE } from "../grades.js";
 import { isLessonType } from "../lessonGames.js";
 import LessonGame, { useLessonGame } from "../Games.jsx";
@@ -296,8 +296,8 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
       accountCredit: auth?.user ? { at: base.creditedAt?.[key] ?? null, attempts: base.records?.[key]?.attempts || 0 } : null,
       // #97 크레딧을 못 받을 이유를 미리 안다: 시도 번호를 받지 못했거나(연결 문제), 수업을 연 지 20초가 안 됐다.
       creditBlocked: auth?.user ? (!used.id ? "attempt" : Date.now() - used.at < ATTEMPT_MIN_MS ? "fast" : null) : null,
-      // 이수했지만 7일 규칙 때문에 이번엔 크레딧을 받지 못했으면, 다시 받을 수 있기까지 남은 날.
-      creditWait: passes(got.grade) ? creditWaitDays(base, d.id, subject) : 0,
+      // 이수했지만 7일 규칙 때문에 이번엔 크레딧을 받지 못했으면, 다시 받을 수 있는 시각(#123).
+      creditAgain: passes(got.grade) ? creditAgainAt(base.creditedAt?.[key]) : 0,
       // 새로 열린 학년들(체험이 있는 필수과목이 없는 학년은 함께 열린다).
       opened: progress.openYear > before.openYear ? YEARS.filter((y) => y > before.openYear && y <= progress.openYear) : null,
       graduated: progress.graduated && !before.graduated,
@@ -319,10 +319,10 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
     const passed = passes(result.grade);
     // 로그인 중이면 서버가 확정한 지급(서버 잔액·지급 시각)으로, 아니면 이 기기에서 계산한 값으로 크레딧을 알린다.
     // 7일 안내도 로그인 중이면 서버 결과로만 한다(서버가 기록을 거부했으면 띄우지 않는다).
-    const account = result.accountCredit ? serverCreditOf(result.accountCredit, state, key, auth?.records) : { confirmed: true, credits: result.credits, wait: result.creditWait };
+    const account = result.accountCredit ? serverCreditOf(result.accountCredit, state, key, auth?.records) : { confirmed: true, credits: result.credits, again: result.creditAgain };
     const credits = account.credits;
     const creditSettled = account.confirmed;
-    const creditWait = passed ? account.wait : 0;
+    const creditAgain = passed ? account.again : 0;
     return (
       <Screen
         foot={700}
@@ -360,16 +360,16 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
             )}
             {credits > 0 && <CreditPill credits={credits} className="a-pop mt-[12px] inline-flex" style={delay(0.2)} />}
             {credits > 0 && <span className="sr-only">{`크레딧 ${josa(String(credits), "을", "를")} 받았어요`}</span>}
-            {creditSettled && passed && credits === 0 && creditWait === 0 && result.creditBlocked && (
+            {creditSettled && passed && credits === 0 && !creditAgain && result.creditBlocked && (
               <p className="a-up mt-[8px] text-[13px] leading-[20px] text-gray" style={delay(0.2)}>
                 {result.creditBlocked === "fast"
                   ? "수업을 열고 너무 빨리 마쳐서 이번에는 크레딧이 쌓이지 않았어요. 성적은 남았어요."
                   : "수업을 열 때 서버에 연결하지 못해 이번에는 크레딧이 쌓이지 않았어요. 성적은 남았어요."}
               </p>
             )}
-            {creditSettled && credits === 0 && creditWait > 0 && (
+            {creditSettled && credits === 0 && creditAgain > 0 && (
               <p className="a-up mt-[8px] text-[13px] leading-[20px] text-gray" style={delay(0.2)}>
-                {`같은 과목 크레딧은 ${CREDIT_COOLDOWN_DAYS}일에 한 번 받아요. ${creditWait}일 뒤에 이수하면 다시 받아요.`}
+                {`같은 과목 크레딧은 ${CREDIT_COOLDOWN_DAYS}일에 한 번 받아요. ${kstDateTimeText(creditAgain)}부터 다시 받을 수 있어요.`}
               </p>
             )}
           </div>
