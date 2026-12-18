@@ -6,7 +6,9 @@ import {
   NICKNAME_MAX,
   CREDIT_COOLDOWN_DAYS,
   CREDIT_PER_PASS,
+  creditAgainAt,
   creditWaitDays,
+  kstDateTimeText,
   OLD_STORAGE_KEYS,
   STORAGE_KEY,
   completeCourse,
@@ -544,23 +546,23 @@ test("로그인 결과 화면: 서버가 확정한 뒤에만 이번에 받은 �
   const key = courseKey(RAW_CSE.id, "미분적분학");
   const before = { at: null, attempts: 0 };
   // 보낼 기록이 남아 있거나 저장 중·연결 대기면 아직 확정 전이다.
-  const none = { confirmed: false, accepted: false, credits: 0, wait: 0 };
+  const none = { confirmed: false, accepted: false, credits: 0, again: 0 };
   const took = (attempts, at, credits = 15) => ({ credits, creditedAt: at ? { [key]: at } : {}, records: { [key]: { grade: "A0", attempts } } });
   for (const sync of [{ phase: "waiting", pending: 1 }, { phase: "saving", pending: 1 }, { phase: "saved", pending: 1 }, { phase: "expired", pending: 0 }, null])
     assert.deepEqual(serverCreditOf(before, took(1, 1), key, sync), none);
   const saved = { phase: "saved", pending: 0 };
   const now = 1700000000000;
   // 서버가 이번에 지급했다(기록을 받고 지급 시각이 생겼다).
-  assert.deepEqual(serverCreditOf(before, took(1, now), key, saved, now), { confirmed: true, accepted: true, credits: 5, wait: 0 });
+  assert.deepEqual(serverCreditOf(before, took(1, now), key, saved, now), { confirmed: true, accepted: true, credits: 5, again: 0 });
   // 다른 과목 지급이 같은 동기화에 섞여 잔액이 10 늘어도 이 과목은 +5다(서버는 한 번에 5만 준다).
   assert.deepEqual(serverCreditOf(before, took(1, now, 20), key, saved, now).credits, 5);
-  // 7일 규칙으로 지급하지 않았다(지급 시각이 그대로). 남은 날은 서버의 지급 시각으로 센다.
+  // 7일 규칙으로 지급하지 않았다(지급 시각이 그대로). 다시 받을 수 있는 시각은 서버의 지급 시각 + 7일이다(#123).
   const earlier = { credits: 10, at: now - 2 * DAY, attempts: 1 };
-  assert.deepEqual(serverCreditOf(earlier, took(2, now - 2 * DAY, 10), key, saved, now), { confirmed: true, accepted: true, credits: 0, wait: 5 });
+  assert.deepEqual(serverCreditOf(earlier, took(2, now - 2 * DAY, 10), key, saved, now), { confirmed: true, accepted: true, credits: 0, again: now + 5 * DAY });
   // 지급 시각이 그대로면 다른 기기에서 늘어난 잔액은 이 과목의 지급으로 보지 않는다.
   assert.equal(serverCreditOf(earlier, took(2, now - 2 * DAY, 15), key, saved, now).credits, 0);
   // 서버가 기록을 거부했다(들은 횟수가 그대로): 크레딧도 7일 안내도 없다.
-  assert.deepEqual(serverCreditOf(earlier, took(1, now - 2 * DAY, 10), key, saved, now), { confirmed: true, accepted: false, credits: 0, wait: 0 });
+  assert.deepEqual(serverCreditOf(earlier, took(1, now - 2 * DAY, 10), key, saved, now), { confirmed: true, accepted: false, credits: 0, again: 0 });
   // 확정 전 값이 없으면(비로그인) 확정하지 않는다.
   assert.deepEqual(serverCreditOf(null, { credits: 15 }, key, saved), none);
 });
@@ -574,4 +576,23 @@ test("마이페이지 자료 출처는 학과 상세와 같은 연도 표기(\"2
   assert.equal(sourceLabel("컴퓨터공학과", withSource({ checked_at: undefined })), "컴퓨터공학과 2026년 교육과정");
   assert.equal(sourceLabel("컴퓨터공학과", withSource({ curriculum_year: undefined })), "컴퓨터공학과 교육과정 · 2026-11-03 확인");
   assert.equal(sourceLabel("컴퓨터공학과", withSource({ curriculum_year: undefined, checked_at: undefined })), "컴퓨터공학과 교육과정");
+});
+
+test("7일 안내는 다시 받을 수 있는 날짜로 쓴다: 마지막 지급 시각 + 7일, 한국 시간(#123)", () => {
+  // 11월 28일 오후 3시(한국) 지급 → 12월 5일 오후 3시부터(월이 넘어가도 맞다).
+  const last = Date.UTC(2026, 10, 28, 6, 0);
+  const again = creditAgainAt(last, last + DAY);
+  assert.equal(again, last + CREDIT_COOLDOWN_DAYS * DAY);
+  assert.equal(kstDateTimeText(again), "12월 5일 오후 3시");
+  // 그 시각부터는 다시 받을 수 있다(서버도 7일이 지난 순간부터 준다).
+  assert.equal(creditAgainAt(last, again), 0);
+  assert.equal(creditAgainAt(last, again - 1), again);
+  assert.equal(creditAgainAt(undefined), 0);
+  // 한국 날짜는 UTC와 다를 수 있다: UTC 12월 31일 16:30 = 한국 1월 1일 오전 1시 30분.
+  assert.equal(kstDateTimeText(Date.UTC(2026, 11, 31, 16, 30)), "1월 1일 오전 1시 30분");
+  assert.equal(kstDateTimeText(Date.UTC(2026, 11, 31, 3, 0)), "12월 31일 오후 12시");
+  assert.equal(kstDateTimeText(Date.UTC(2026, 11, 30, 15, 0)), "12월 31일 오전 12시");
+  // 분 아래는 올린다(적힌 시각에 다시 이수하면 반드시 받는다).
+  assert.equal(kstDateTimeText(Date.UTC(2026, 11, 30, 16, 8, 20)), "12월 31일 오전 1시 9분");
+  assert.equal(kstDateTimeText(Date.UTC(2026, 11, 30, 16, 59, 1)), "12월 31일 오전 2시");
 });

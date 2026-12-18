@@ -27,29 +27,44 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 이 과목을 지금 이수하면 크레딧을 받기까지 남은 날(올림). 0이면 지금 받을 수 있다. */
 export function creditWaitDays(state, id, subject, now = Date.now()) {
-  const last = state.creditedAt?.[courseKey(id, subject)];
+  const again = creditAgainAt(state.creditedAt?.[courseKey(id, subject)], now);
+  return again ? Math.ceil((again - now) / DAY_MS) : 0;
+}
+/**
+ * 마지막 지급 시각(last)으로 같은 과목 크레딧을 다시 받을 수 있는 시각(ms). 이미 받을 수 있거나 지급 기록이 없으면 0.
+ * 서버(record_rules.py)도 마지막 지급 시각 + 7일부터 다시 준다.
+ */
+export function creditAgainAt(last, now = Date.now()) {
   if (!Number.isFinite(last)) return 0;
-  const left = last + CREDIT_COOLDOWN_DAYS * DAY_MS - now;
-  return left > 0 ? Math.ceil(left / DAY_MS) : 0;
+  const again = last + CREDIT_COOLDOWN_DAYS * DAY_MS;
+  return again > now ? again : 0;
+}
+// 한국 시간으로 "12월 8일 오후 11시 5분"처럼 쓴다(#123). 기기 시간대와 상관없이 같은 글이 나오게 UTC+9로 직접 센다.
+// 분 아래는 올린다: 01:08:20이면 "1시 9분"이라 적힌 시각에 다시 이수하면 반드시 받는다.
+export function kstDateTimeText(ms) {
+  const t = new Date(Math.ceil(ms / 60000) * 60000 + 9 * 60 * 60 * 1000);
+  const hour = t.getUTCHours();
+  const minute = t.getUTCMinutes();
+  const h12 = hour % 12 === 0 ? 12 : hour % 12;
+  return `${t.getUTCMonth() + 1}월 ${t.getUTCDate()}일 ${hour < 12 ? "오전" : "오후"} ${h12}시${minute ? ` ${minute}분` : ""}`;
 }
 /**
  * 로그인한 학생의 수업 결과에서 서버가 확정한 크레딧(#98). 서버가 확정하기 전에는 지급을 알리지 않는다.
  * before: 수업을 마칠 때의 서버 값 { at, attempts }(at: 그 과목의 마지막 지급 시각, 없으면 null. attempts: 그 과목을 들은 횟수),
  * state: 지금 화면 상태(로그인 중에 보낼 기록이 없으면 records·creditedAt이 서버 문서 값이다), key: 과목 키,
  * sync: 기록 동기화 상태 { phase, pending }(useAccountRecords). 보낼 기록이 남아 있거나 저장 중이면 아직 확정 전이다.
- * 반환: { confirmed, accepted, credits, wait }
+ * 반환: { confirmed, accepted, credits, again }
  *   accepted: 서버가 이번 기록을 받았는지(그 과목을 들은 횟수가 늘었는지). 거부됐으면 크레딧도 7일 안내도 없다.
  *   credits: 그 과목의 지급 시각이 바뀌었으면 CREDIT_PER_PASS. 서버는 한 번에 한 과목 5만 주므로 잔액 차이로 세지 않는다
  *            (다른 과목 지급이 같은 동기화에 섞여도 +10이 되지 않게).
- *   wait: 받았는데 지급하지 않았으면 서버의 지급 시각 기준으로 다시 받기까지 남은 날(이수하지 못한 성적인지는 부르는 쪽이 본다).
+ *   again: 받았는데 지급하지 않았으면 서버의 지급 시각 기준으로 다시 받을 수 있는 시각(ms), 아니면 0(이수하지 못한 성적인지는 부르는 쪽이 본다).
  */
 export function serverCreditOf(before, state, key, sync, now = Date.now()) {
-  if (!before || !sync || sync.pending > 0 || sync.phase !== "saved") return { confirmed: false, accepted: false, credits: 0, wait: 0 };
+  if (!before || !sync || sync.pending > 0 || sync.phase !== "saved") return { confirmed: false, accepted: false, credits: 0, again: 0 };
   const accepted = (state.records?.[key]?.attempts || 0) > (before.attempts || 0);
   const at = state.creditedAt?.[key];
   const granted = accepted && (at ?? null) !== before.at;
-  const left = accepted && !granted && Number.isFinite(at) ? at + CREDIT_COOLDOWN_DAYS * DAY_MS - now : 0;
-  return { confirmed: true, accepted, credits: granted ? CREDIT_PER_PASS : 0, wait: left > 0 ? Math.ceil(left / DAY_MS) : 0 };
+  return { confirmed: true, accepted, credits: granted ? CREDIT_PER_PASS : 0, again: accepted && !granted ? creditAgainAt(at, now) : 0 };
 }
 // 마이페이지 프로필에 쓰는 이름(이 브라우저에만 저장, 계정과 상관없다)의 최대 글자 수.
 export const NICKNAME_MAX = 12;
