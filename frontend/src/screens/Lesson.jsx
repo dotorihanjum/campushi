@@ -16,8 +16,6 @@ import { FOCUS_RING, SETTLE_MS } from "../focus.js";
 import { CreditPill, gradeText, josa, useGuard, view } from "./shared.jsx";
 import { attemptBlock, lessonAttempts } from "../lessonAttempts.js";
 
-// #97 서버가 크레딧을 주는 최소 시간(supabase/migrations/20261123000200_lesson_attempts.sql의 20초).
-
 const STEPS = ["배우기", "직접 해보기", "기록"];
 // 스크롤 영역의 아래 끝을 흐리게 한다(아래 여백 20px 안이라 끝까지 내리면 내용이 가려지지 않는다).
 const FADE_END = "linear-gradient(to bottom, #000 calc(100% - 20px), transparent)";
