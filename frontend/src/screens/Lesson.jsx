@@ -14,10 +14,7 @@ import { LAB_SCREENS } from "../labs/components.js";
 import { LabSummary } from "../labs/parts/LabSummary.jsx";
 import { FOCUS_RING, SETTLE_MS } from "../focus.js";
 import { CreditPill, gradeText, josa, useGuard, view } from "./shared.jsx";
-import { lessonAttempts } from "../lessonAttempts.js";
-
-// #97 서버가 크레딧을 주는 최소 시간(supabase/migrations/20261123000200_lesson_attempts.sql의 20초).
-const ATTEMPT_MIN_MS = 20000;
+import { attemptBlock, lessonAttempts } from "../lessonAttempts.js";
 
 const STEPS = ["배우기", "직접 해보기", "기록"];
 // 스크롤 영역의 아래 끝을 흐리게 한다(아래 여백 20px 안이라 끝까지 내리면 내용이 가려지지 않는다).
@@ -294,8 +291,8 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
       credits: auth?.user ? 0 : (after.credits || 0) - (base.credits || 0),
       // 로그인 중이면 크레딧은 서버가 확정한 뒤에 알린다(#98). 마칠 때 이 과목의 마지막 지급 시각과 들은 횟수를 남겨 두고 비교한다.
       accountCredit: auth?.user ? { at: base.creditedAt?.[key] ?? null, attempts: base.records?.[key]?.attempts || 0 } : null,
-      // #97 크레딧을 못 받을 이유를 미리 안다: 시도 번호를 받지 못했거나(연결 문제), 수업을 연 지 20초가 안 됐다.
-      creditBlocked: auth?.user ? (!used.id ? "attempt" : Date.now() - used.at < ATTEMPT_MIN_MS ? "fast" : null) : null,
+      // #97·#121 크레딧을 못 받을 이유를 미리 안다: 시도 번호를 받지 못했거나(연결 문제), 수업을 연 지 20초가 안 됐거나 하루가 지났다.
+      creditBlocked: auth?.user ? attemptBlock(used) : null,
       // 이수했지만 7일 규칙 때문에 이번엔 크레딧을 받지 못했으면, 다시 받을 수 있는 시각(#123).
       creditAgain: passes(got.grade) ? creditAgainAt(base.creditedAt?.[key]) : 0,
       // 새로 열린 학년들(체험이 있는 필수과목이 없는 학년은 함께 열린다).
@@ -364,7 +361,9 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
               <p className="a-up mt-[8px] text-[13px] leading-[20px] text-gray" style={delay(0.2)}>
                 {result.creditBlocked === "fast"
                   ? "수업을 열고 너무 빨리 마쳐서 이번에는 크레딧이 쌓이지 않았어요. 성적은 남았어요."
-                  : "수업을 열 때 서버에 연결하지 못해 이번에는 크레딧이 쌓이지 않았어요. 성적은 남았어요."}
+                  : result.creditBlocked === "expired"
+                    ? "수업을 연 지 하루가 지나 이번에는 크레딧이 쌓이지 않았어요. 성적은 남았어요."
+                    : "수업을 열 때 서버에 연결하지 못해 이번에는 크레딧이 쌓이지 않았어요. 성적은 남았어요."}
               </p>
             )}
             {creditSettled && credits === 0 && creditAgain > 0 && (
