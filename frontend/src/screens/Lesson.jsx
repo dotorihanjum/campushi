@@ -15,6 +15,8 @@ import { LabSummary } from "../labs/parts/LabSummary.jsx";
 import { FOCUS_RING, SETTLE_MS } from "../focus.js";
 import { CreditPill, gradeText, josa, useGuard, view } from "./shared.jsx";
 import { attemptBlock, lessonAttempts } from "../lessonAttempts.js";
+import { SAVE_MAX_MS, SAVE_MIN_MS, waitingForSave } from "../saveWait.js";
+import { Waiting } from "../Waiting.jsx";
 
 const STEPS = ["배우기", "직접 해보기", "기록"];
 // 스크롤 영역의 아래 끝을 흐리게 한다(아래 여백 20px 안이라 끝까지 내리면 내용이 가려지지 않는다).
@@ -196,10 +198,18 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
   const footerAt = useRef(0);
   // 수업을 마치고 받은 결과: { grade, percent, best, opened, graduated }.
   const [result, setResult] = useState(null);
+  // 로그인 중이면 결과를 보여 주기 전에 서버 확인을 기다린다(#126). of: 어느 결과의 단계인지, stage: saveWait.js의 단계.
+  const [wait, setWait] = useState({ of: null, stage: "start" });
   const timer = useRef(0);
   const scroller = useRef(null);
   const heading = useRef(null);
   const moved = useRef(false);
+  // 로그인 중이면 서버가 확정한 지급(서버 잔액·지급 시각)으로, 아니면 이 기기에서 계산한 값으로 크레딧을 알린다.
+  // 7일 안내도 로그인 중이면 서버 결과로만 한다(서버가 기록을 거부했으면 띄우지 않는다).
+  const account = result?.accountCredit
+    ? serverCreditOf(result.accountCredit, state, key, auth?.records)
+    : { confirmed: true, credits: result?.credits ?? 0, again: result?.creditAgain ?? 0 };
+  const saving = !!result?.accountCredit && waitingForSave(wait.of === result ? wait.stage : "start", account.confirmed, auth?.records);
   useGuard(ok, nav, active);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   // #97 로그인 중이면 수업을 열 때 서버에서 체험 시도 번호를 받는다. 이 번호로 마친 이수에만 크레딧이 쌓인다.
@@ -214,15 +224,28 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
   };
   // 이 화면을 열 때 한 번만.
   useEffect(() => startAttempt(true), []);
+  useEffect(() => {
+    if (!result?.accountCredit) return;
+    const open = window.setTimeout(() => setWait((w) => (w.of === result ? w : { of: result, stage: "open" })), SAVE_MIN_MS);
+    const show = window.setTimeout(() => setWait({ of: result, stage: "shown" }), SAVE_MAX_MS);
+    return () => {
+      window.clearTimeout(open);
+      window.clearTimeout(show);
+    };
+  }, [result]);
+  // 결과를 한 번 보여 줬으면 자동 재시도가 시작돼도 저장 중 화면으로 돌아가지 않는다.
+  useEffect(() => {
+    if (result?.accountCredit && !saving) setWait({ of: result, stage: "shown" });
+  }, [result, saving]);
   // 단계를 옮기면 맨 위로 올리고 제목에 초점을 둔다(스크린 리더가 새 단계를 읽게).
   useEffect(() => {
     if (!moved.current) return;
     if (scroller.current) scroller.current.scrollTop = 0;
     heading.current?.focus({ preventScroll: true });
-  }, [step, result]);
+  }, [step, result, saving]);
   useEffect(() => {
     footerAt.current = performance.now();
-  }, [step, result, labOpen, labDone]);
+  }, [step, result, saving, labOpen, labDone]);
   // "체험 다시 해보기"를 누르면 다시 열린 체험의 시작(맨 위 체험 제목)에 초점을 둔다(#63).
   useEffect(() => {
     if (!labOpen || !retried.current) return;
@@ -312,11 +335,18 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
     setReached(0);
   };
 
+  if (saving)
+    return (
+      <Screen>
+        {header}
+        <div className="absolute inset-0 flex items-center justify-center">
+          <Waiting label="저장 중…" />
+        </div>
+      </Screen>
+    );
+
   if (result) {
     const passed = passes(result.grade);
-    // 로그인 중이면 서버가 확정한 지급(서버 잔액·지급 시각)으로, 아니면 이 기기에서 계산한 값으로 크레딧을 알린다.
-    // 7일 안내도 로그인 중이면 서버 결과로만 한다(서버가 기록을 거부했으면 띄우지 않는다).
-    const account = result.accountCredit ? serverCreditOf(result.accountCredit, state, key, auth?.records) : { confirmed: true, credits: result.credits, again: result.creditAgain };
     const credits = account.credits;
     const creditSettled = account.confirmed;
     const creditAgain = passed ? account.again : 0;
@@ -354,7 +384,7 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
           {/* 크레딧: 비로그인은 이 기기에서 계산한 값을 바로, 로그인은 서버가 확정한 뒤에 보여 준다(#98). 확정되면 낭독기가 읽도록 status로 둔다. */}
           <div role="status">
             {result.accountCredit && !account.confirmed && (
-              <p className="my-secondary mt-[12px]">{auth.records?.pending ? "연결되면 기록을 저장하고 크레딧을 확인할게요." : "기록과 크레딧은 서버 확인 결과로 반영돼요."}</p>
+              <p className="my-secondary mt-[12px]">{auth.records?.pending && auth.records.offline ? "연결되면 기록을 저장하고 크레딧을 확인할게요." : "기록과 크레딧은 서버 확인 결과로 반영돼요."}</p>
             )}
             {credits > 0 && <CreditPill credits={credits} className="a-pop mt-[12px] inline-flex" style={delay(0.2)} />}
             {credits > 0 && <span className="sr-only">{`크레딧 ${josa(String(credits), "을", "를")} 받았어요`}</span>}

@@ -381,6 +381,28 @@ test("a terminal rejection rolls back to current server state while transient 40
   assert.equal(readAccount(storage, sync.doc.scope).queue.length, 0);
 });
 
+test("only a request that never reached the server counts as offline, and it stays so while retrying (#126)", async () => {
+  const seen = [];
+  let answer = () => { throw Object.assign(new Error("연결하지 못했어요."), { status: 0 }); };
+  const sync = new RecordSync({
+    storage: memory(),
+    change: (next) => seen.push([next.phase, next.offline]),
+    request: async () => answer(),
+  });
+  await sync.open(doc());
+  sync.enqueue([{ kind: "enroll", department: "khu-cse" }]);
+  await assert.rejects(sync.flush());
+  assert.deepEqual(seen.at(-1), ["waiting", true]);
+  // 재시도를 시작해도 서버가 답하기 전까지는 끊긴 상태다.
+  seen.length = 0;
+  answer = () => { throw Object.assign(new Error("서버 오류"), { status: 500 }); };
+  await assert.rejects(sync.flush());
+  assert.deepEqual(seen, [["saving", true], ["waiting", false]]);
+  answer = () => ({ ...doc(), revision: 1 });
+  await sync.flush();
+  assert.deepEqual(seen.at(-1), ["saved", false]);
+});
+
 test("withdrawal locks other tabs, skips unsent changes and clears only after the server deleted the account", async () => {
   const storage = memory();
   const sent = [];

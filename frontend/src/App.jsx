@@ -15,6 +15,7 @@ import { useLogin } from "./useLogin.js";
 import { authReturn, expectsAccount, rememberSignIn } from "./login.js";
 import { accountLocked as isAccountLocked } from "./accountRecords.js";
 import { Dialog, Toast } from "./ui.jsx";
+import { Waiting } from "./Waiting.jsx";
 import { isReview } from "./certificates.js";
 
 // 화면은 402×874 아트보드에 맞춰 그리고, 창 크기에 맞게 통째로 줄이거나 늘린다.
@@ -418,11 +419,12 @@ export default function App() {
             {accountLocked ? (
               <div
                 className="flex h-full flex-col items-center justify-center gap-[16px] px-[24px] text-center text-navy"
-                role="status"
+                role={records.error ? "status" : undefined}
               >
-                <p>{records.error || "계정 기록을 불러오고 있어요…"}</p>
+                {!records.error && <Waiting label={auth.loading ? "연결 중…" : "로딩 중…"} />}
                 {records.error && (
                   <>
+                    <p>{records.error}</p>
                     <button
                       className="button"
                       onClick={() => records.retry()?.catch?.(() => {})}
