@@ -198,6 +198,8 @@ export class RecordSync {
     this.active = true;
     this.memoryOnly = false;
     this.rejectedRecord = "";
+    // #126 마지막으로 보낸 요청이 서버에 닿지 못했는지. 다음 응답이 올 때까지 유지해 재시도 중에도 안내가 바뀌지 않는다.
+    this.offline = false;
   }
   notify(phase, error = "") {
     if (this.active)
@@ -207,6 +209,7 @@ export class RecordSync {
         pending: this.queue.length,
         memoryOnly: this.memoryOnly,
         rejectedRecord: this.rejectedRecord,
+        offline: this.offline,
         doc: this.doc,
         queue: this.queue,
       });
@@ -318,6 +321,7 @@ export class RecordSync {
         if (!this.queue.length) {
           const latest = await this.request();
           if (!this.active) return;
+          this.offline = false;
           this.adoptForAccount(latest);
           needsRefresh = false;
           this.notify(this.queue.length ? "waiting" : "saved");
@@ -357,6 +361,7 @@ export class RecordSync {
           continue;
         }
         if (!this.active) return;
+        this.offline = false;
         this.adoptForAccount(saved);
         this.removeHead(item);
         this.persist();
@@ -364,6 +369,7 @@ export class RecordSync {
         this.notify(this.queue.length ? "saving" : "saved");
       }
     } catch (error) {
+      this.offline = error.status === 0;
       const expired = error.status === 401 || error.code === "record_account_changed";
       this.notify(expired ? "expired" : "waiting", error.message);
       throw error;
@@ -386,6 +392,7 @@ export class RecordSync {
     try {
       saved = await this.request();
     } catch (error) {
+      this.offline = error.status === 0;
       this.notify(error.status === 401 ? "expired" : "waiting", error.message);
       throw error;
     }
@@ -397,6 +404,7 @@ export class RecordSync {
       );
       return;
     }
+    this.offline = false;
     this.adopt(saved);
     this.notify(this.queue.length ? "waiting" : "saved");
     if (this.queue.length) await this.flush();
