@@ -135,6 +135,8 @@ export default function App() {
   const [ghosts, setGhosts] = useState([]);
   const [anim, setAnim] = useState({});
   const [busy, setBusy] = useState(false);
+  // 지금 진행 중인 화면 전환(없으면 null). busy 막은 다시 그려진 뒤에야 생기고 마우스만 막으므로, 클릭 처리에서는 이 값을 본다.
+  const moving = useRef(null);
   // 학과 데이터 받기: loading | ready | error. 저장해 둔 데이터가 있으면 받는 동안·받지 못해도 그것으로 진행한다.
   const [load, setLoad] = useState({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -229,7 +231,10 @@ export default function App() {
     if (ghost) setGhosts((g) => (g.some((x) => x.route.key === ghost.key) ? g : [...g, { route: ghost, cls: exitCls }]));
     setStack(next);
     setBusy(true);
+    const move = {};
+    moving.current = move;
     window.setTimeout(() => {
+      if (moving.current === move) moving.current = null;
       setAnim({});
       setBusy(false);
       if (ghost) setGhosts((g) => g.filter((x) => x.route.key !== ghost.key));
@@ -293,6 +298,7 @@ export default function App() {
     setGhosts([]);
     setAnim({});
     setBusy(false);
+    moving.current = null;
     setStack([make("splash")]);
   }, [records.loggedOutAt]);
   // #36 탈퇴를 마치면 시작 화면에서 잠깐 알린다.
@@ -306,6 +312,12 @@ export default function App() {
     const timer = window.setTimeout(() => setFarewell(""), 4000);
     return () => window.clearTimeout(timer);
   }, [farewell]);
+  // 화면이 바뀌는 동안 누른 버튼은 처리하지 않는다. Enter·Space로 누른 것도 click으로 오므로 키보드 연타로 두 화면을 넘어가지 않는다(#76).
+  const ignoreWhileMoving = (e) => {
+    if (!moving.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
   const accountLocked = isAccountLocked(auth, records, expectAccount);
   const top = stack[stack.length - 1];
   const layers = [
@@ -391,6 +403,7 @@ export default function App() {
         >
           <div
             className="absolute left-0 top-0 overflow-hidden bg-white"
+            onClickCapture={ignoreWhileMoving}
             style={{
               width: W,
               height,
