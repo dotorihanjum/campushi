@@ -10,15 +10,12 @@ import ssl
 import time
 from datetime import datetime, timezone
 from email.message import EmailMessage
-from functools import lru_cache
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
-import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.concurrency import run_in_threadpool
 
 from backend import accounts
 
@@ -27,11 +24,10 @@ FLOW = "__Host-campushi_login_flow"
 PENDING = "__Host-campushi_signup"
 TTL = 600
 VIEWS = {"my", "home", "experience", "community"}
-NAMES = {"google": "구글", "kakao": "카카오", "apple": "Apple", "email": "이메일"}
+NAMES = {"google": "구글", "kakao": "카카오", "email": "이메일"}
 PROVIDERS = {
     "google": ("https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token"),
     "kakao": ("https://kauth.kakao.com/oauth/authorize", "https://kauth.kakao.com/oauth/token"),
-    "apple": ("https://appleid.apple.com/auth/authorize", "https://appleid.apple.com/auth/token"),
 }
 
 
@@ -83,8 +79,8 @@ def unseal(value, kind):
         raise HTTPException(401, "인증 시간이 지났어요. 로그인부터 다시 시도해 주세요.") from None
 
 
-def set_ticket(response, name, kind, data, *, apple=False):
-    response.set_cookie(name, seal(kind, data), max_age=TTL, secure=True, httponly=True, samesite="none" if apple else "lax", path="/")
+def set_ticket(response, name, kind, data):
+    response.set_cookie(name, seal(kind, data), max_age=TTL, secure=True, httponly=True, samesite="lax", path="/")
 
 
 def clear_ticket(response, name):
@@ -118,12 +114,12 @@ def matching_account(store, identity):
 
 def enabled_providers(request):
     try:
-        origin = app_origin(request)
+        app_origin(request)
         signing_key()
         accounts.store_from_env()
     except HTTPException:
         return [], False, False
-    providers = [p for p in PROVIDERS if os.getenv(p.upper() + "_CLIENT_ID") and os.getenv(p.upper() + "_CLIENT_SECRET") and (p != "apple" or origin.startswith("https:"))]
+    providers = [p for p in PROVIDERS if os.getenv(p.upper() + "_CLIENT_ID") and os.getenv(p.upper() + "_CLIENT_SECRET")]
     email = all(os.getenv(k) for k in ("SMTP_HOST", "SMTP_FROM", "SMTP_USERNAME", "SMTP_PASSWORD"))
     return providers, bool(email), True
 
@@ -170,11 +166,9 @@ def start(body: LoginRequest, request: Request, response: Response, store=Depend
     if body.provider == "google":
         flow["verifier"] = secrets.token_urlsafe(48)
         query.update(scope="openid email", prompt="select_account", code_challenge=b64(hashlib.sha256(flow["verifier"].encode()).digest()), code_challenge_method="S256", nonce=flow["nonce"])
-    elif body.provider == "apple":
-        query.update(scope="email", response_mode="form_post", nonce=flow["nonce"])
     else:
         query["prompt"] = "login" if body.link else "select_account"
-    set_ticket(response, FLOW, "flow", flow, apple=body.provider == "apple")
+    set_ticket(response, FLOW, "flow", flow)
     return {"url": PROVIDERS[body.provider][0] + "?" + urlencode(query)}
 
 
@@ -189,42 +183,24 @@ def external(method, url, **kwargs):
         raise HTTPException(503, "인증 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.") from None
 
 
-@lru_cache(maxsize=1)
-def apple_keys(bucket):
-    return external("GET", "https://appleid.apple.com/auth/keys")["keys"]
-
-
 def exchange(provider, code, flow, request):
     prefix = provider.upper()
     data = {"grant_type": "authorization_code", "code": code, "client_id": os.environ[prefix + "_CLIENT_ID"], "client_secret": os.environ[prefix + "_CLIENT_SECRET"], "redirect_uri": app_origin(request) + "/api/auth/callback/" + provider}
     if provider == "google":
         data["code_verifier"] = flow["verifier"]
     tokens = external("POST", PROVIDERS[provider][1], data=data)
-    if provider == "apple":
-        try:
-            encoded = tokens["id_token"]
-            header = jwt.get_unverified_header(encoded)
-            key = next(k for k in apple_keys(int(time.time() // 300)) if k["kid"] == header.get("kid"))
-            claims = jwt.decode(encoded, jwt.PyJWK.from_dict(key).key, algorithms=["RS256"], audience=data["client_id"], issuer="https://appleid.apple.com", options={"require": ["exp", "iat", "sub", "aud", "iss", "nonce"]})
-            if not hmac.compare_digest(claims["nonce"], flow["nonce"]):
-                raise ValueError()
-            email = claims.get("email") if claims.get("email_verified") in (True, "true") else None
-            subject = claims["sub"]
-        except (jwt.PyJWTError, KeyError, TypeError, ValueError, StopIteration):
-            raise HTTPException(401, "Apple 인증을 확인하지 못했어요. 다시 로그인해 주세요.") from None
+    token = tokens.get("access_token")
+    if not isinstance(token, str) or not token or len(token) > 8192:
+        raise HTTPException(401, "인증을 확인하지 못했어요.")
+    url = "https://openidconnect.googleapis.com/v1/userinfo" if provider == "google" else "https://kapi.kakao.com/v2/user/me"
+    info = external("GET", url, headers={"Authorization": "Bearer " + token})
+    if provider == "google":
+        subject = info.get("sub")
+        email = info.get("email") if info.get("email_verified") is True else None
     else:
-        token = tokens.get("access_token")
-        if not isinstance(token, str) or not token or len(token) > 8192:
-            raise HTTPException(401, "인증을 확인하지 못했어요.")
-        url = "https://openidconnect.googleapis.com/v1/userinfo" if provider == "google" else "https://kapi.kakao.com/v2/user/me"
-        info = external("GET", url, headers={"Authorization": "Bearer " + token})
-        if provider == "google":
-            subject = info.get("sub")
-            email = info.get("email") if info.get("email_verified") is True else None
-        else:
-            subject = str(info["id"]) if type(info.get("id")) is int else None
-            account = info.get("kakao_account", {})
-            email = account.get("email") if account.get("is_email_verified") is True and account.get("is_email_valid") is True else None
+        subject = str(info["id"]) if type(info.get("id")) is int else None
+        account = info.get("kakao_account", {})
+        email = account.get("email") if account.get("is_email_verified") is True and account.get("is_email_valid") is True else None
     if not isinstance(subject, str) or not 1 <= len(subject) <= 255:
         raise HTTPException(401, "인증한 계정을 확인하지 못했어요.")
     if email is not None:
@@ -274,17 +250,7 @@ def finish_oauth(provider, values, request, store):
 
 @router.get("/callback/{provider}")
 def oauth_callback(provider: str, request: Request, store=Depends(accounts.account_store)):
-    if provider == "apple":
-        raise HTTPException(405, "지원하지 않는 인증 응답이에요.")
     return finish_oauth(provider, dict(request.query_params), request, store)
-
-
-@router.post("/callback/apple")
-async def apple_callback(request: Request, store=Depends(accounts.account_store)):
-    if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
-        raise HTTPException(415, "지원하지 않는 인증 응답이에요.")
-    values = {k: v[0] for k, v in parse_qs((await request.body()).decode("utf-8", errors="replace")).items() if len(v) == 1}
-    return await run_in_threadpool(finish_oauth, "apple", values, request, store)
 
 
 class EmailRequest(BaseModel):

@@ -171,21 +171,11 @@ class LoginTest(unittest.TestCase):
         self.assertIn("auth=error", response.headers["location"])
         self.assertFalse(any(t == "rpc/link_login_identity" for _, t, _ in self.store.requests))
 
-    def test_apple_signature_issuer_audience_and_nonce_are_verified(self):
-        import jwt
-        from cryptography.hazmat.primitives.asymmetric import rsa
-        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        jwk = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
-        jwk["kid"] = "test-key"
-        now = int(time.time())
-        claims = {"sub": "apple-123", "iss": "https://appleid.apple.com", "aud": "apple-client", "iat": now, "exp": now + 300, "nonce": "expected", "email": "student@example.com", "email_verified": "true"}
-        request = type("Request", (), {})()
-        with patch.dict(os.environ, {"APPLE_CLIENT_ID": "apple-client", "APPLE_CLIENT_SECRET": "apple-secret"}), patch.object(login, "apple_keys", return_value=[jwk]):
-            for changes in ({}, {"nonce": "wrong"}, {"aud": "wrong"}, {"iss": "https://evil.example"}, {"exp": now - 10}):
-                encoded = jwt.encode({**claims, **changes}, key, algorithm="RS256", headers={"kid": "test-key"})
-                with patch.object(login, "external", return_value={"id_token": encoded}):
-                    if not changes:
-                        self.assertEqual(login.exchange("apple", "code", {"nonce": "expected"}, request)["subject"], "apple-123")
-                    else:
-                        from fastapi import HTTPException
-                        with self.assertRaises(HTTPException): login.exchange("apple", "code", {"nonce": "expected"}, request)
+    def test_apple_login_is_not_offered(self):
+        with patch.dict(os.environ, {"APPLE_CLIENT_ID": "apple-client", "APPLE_CLIENT_SECRET": "apple-secret"}):
+            self.assertEqual(self.client.get("/api/auth/options").json()["providers"], ["google"])
+            self.assertEqual(self.client.post("/api/auth/start", headers=HEADERS, json={"provider": "apple"}).status_code, 503)
+        returned = self.client.get("/api/auth/callback/apple?state=x&code=y", follow_redirects=False)
+        self.assertIn("auth=error", returned.headers["location"])
+        self.assertEqual(self.client.post("/api/auth/callback/apple", data={"state": "x", "code": "y"}).status_code, 404)
+        self.assertEqual(self.store.sessions, {})
