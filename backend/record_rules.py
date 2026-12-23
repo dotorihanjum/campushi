@@ -97,7 +97,14 @@ def empty_state():
 ATTEMPT_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
-def fail(message="저장할 기록의 형식이 올바르지 않아요."):
+BAD_FORMAT = "저장할 기록의 형식이 올바르지 않아요."
+CLOSED_COURSE = "입학한 학과의 열린 학년 과목만 저장할 수 있어요."
+NO_EXPERIENCE = "아직 체험이 없는 과목이에요."
+# #127 이수(complete)를 거절할 때 쓰는 문구 전부. 저장 실패 알리기는 이 문구만 그대로 남긴다. 거절 문구를 더하면 여기에도 넣는다.
+COMPLETE_REJECTIONS = frozenset({BAD_FORMAT, CLOSED_COURSE, NO_EXPERIENCE})
+
+
+def fail(message=BAD_FORMAT):
     raise HTTPException(400, message)
 
 
@@ -273,7 +280,7 @@ def course(state, catalog, department, subject):
         or not year
         or year not in open_years(state, d)
     ):
-        fail("입학한 학과의 열린 학년 과목만 저장할 수 있어요.")
+        fail(CLOSED_COURSE)
     return d, department + "|" + subject
 
 
@@ -454,7 +461,7 @@ def apply_operation(state, op, catalog, now):
             )
         else:
             if not available(d, op["subject"]):
-                fail("아직 체험이 없는 과목이에요.")
+                fail(NO_EXPERIENCE)
             got = grade(op.get("score"))
             if (
                 got["grade"] == "P"
