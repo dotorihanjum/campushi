@@ -1,6 +1,6 @@
 import { request } from "./api.js";
 
-export const PROVIDER_NAMES = { google: "구글", kakao: "카카오", apple: "Apple", email: "이메일" };
+export const PROVIDER_NAMES = { google: "구글", kakao: "카카오", email: "이메일" };
 export const RETURN_VIEWS = ["my", "home", "experience", "community"];
 export function authReturn(search) {
   const params = new URLSearchParams(search);
