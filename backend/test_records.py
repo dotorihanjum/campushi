@@ -24,6 +24,8 @@ class RecordStore:
         self.attempts = {}
         self.ledger = []
         self.attempt_limit = 60
+        self.reports = {}
+        self.report_limit = 20
         # Seconds since a new attempt "started". Tests that finish too fast set this below 20.
         self.attempt_age = 30
 
@@ -51,6 +53,14 @@ class RecordStore:
             id = str(uuid4())
             self.attempts[id] = {"user": body["p_user_id"], "course_key": body["p_course_key"], "started": time.time() - self.attempt_age, "used_by": None}
             return httpx.Response(200, json=id)
+        if table == "rpc/report_save_failure":
+            key = (body["p_reporter"], body["p_course_key"], body["p_reason"])
+            mine = [k for k in self.reports if k[0] == body["p_reporter"]]
+            if key not in self.reports:
+                if len(mine) >= self.report_limit:
+                    return httpx.Response(200, json=False)
+                self.reports[key] = body
+            return httpx.Response(200, json=True)
         if table == "record_operations":
             return httpx.Response(
                 200,
@@ -411,6 +421,42 @@ class RecordTest(unittest.TestCase):
                              "score": {"correct": 10, "total": 10}, "attempt": "not-an-attempt"}])
         self.assertEqual(r.status_code, 400)
         self.assertEqual(r.json()["detail"]["code"], "record_change_rejected")
+
+    def report(self, headers=HEADERS, **extra):
+        body = {"department": self.id, "subject": self.subject, "reason": "열린 학년 과목만 저장할 수 있어요.", "app_version": "abc1234"}
+        return self.client.post("/api/me/records/failures", json={**body, **extra}, headers=headers)
+
+    def test_127_failure_report_keeps_course_reason_and_version_but_not_who(self):
+        r = self.report()
+        self.assertEqual((r.status_code, r.json()), (200, {"reported": True}))
+        self.assertEqual(self.report().status_code, 200)
+        self.assertEqual(len(self.store.reports), 1)
+        saved = next(iter(self.store.reports.values()))
+        self.assertEqual(saved["p_course_key"], self.id + "|" + self.subject)
+        self.assertEqual(saved["p_app_version"], "abc1234")
+        self.assertEqual(set(saved), {"p_reporter", "p_course_key", "p_reason", "p_app_version"})
+        self.assertRegex(saved["p_reporter"], "^[0-9a-f]{64}$")
+        self.assertNotIn(USER["id"], str(saved))
+        self.assertNotIn(USER["email"], str(saved))
+        # 날이 바뀌면 같은 학생도 다른 표시가 된다.
+        with patch.object(records.time, "strftime", return_value="2099-01-01"):
+            self.report()
+        self.assertEqual(len({key[0] for key in self.store.reports}), 2)
+
+    def test_127_failure_report_rejects_unknown_courses_extra_fields_and_floods(self):
+        self.assertEqual(self.report(subject="없는 과목").status_code, 400)
+        self.assertEqual(self.report(department="없는 학과").status_code, 400)
+        self.assertEqual(self.report(reason="").status_code, 400)
+        self.assertEqual(self.report(reason="가" * 201).status_code, 400)
+        self.assertEqual(self.report(app_version="<script>").status_code, 400)
+        self.assertEqual(self.report(note="내 기록").status_code, 400)
+        self.assertEqual(self.report(headers={"origin": "https://evil.example"}).status_code, 403)
+        self.assertEqual(self.store.reports, {})
+        self.store.report_limit = 1
+        self.assertEqual(self.report().status_code, 200)
+        self.assertEqual(self.report(reason="다른 사유").status_code, 429)
+        with patch.object(accounts, "current_user", side_effect=accounts.AccountError(401, "로그인이 필요해요.")):
+            self.assertEqual(self.report().status_code, 401)
 
     def test_97_attempt_must_be_this_users_this_courses_unused_and_not_too_fast(self):
         self.operation([{"kind": "enroll", "department": self.id}])

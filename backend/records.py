@@ -115,6 +115,45 @@ def start_attempt(
     return {"attempt": attempt}
 
 
+class FailureReport(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    department: str = Field(min_length=1, max_length=100)
+    subject: str = Field(min_length=1, max_length=200)
+    reason: str = Field(min_length=1, max_length=200)
+    app_version: str = Field(min_length=1, max_length=40, pattern=r"^[0-9A-Za-z._-]+$")
+
+
+@router.post("/failures")
+def report_failure(
+    body: FailureReport, request: Request, store=Depends(accounts.account_store)
+):
+    """#127 저장 실패 알리기. 과목·거절 사유·앱 버전만 남기고, 누구인지는 하루짜리 표시로만 구분한다(중복·한도용)."""
+    same_origin(request)
+    user_id, _ = owner(store, request)
+    from backend.main import department_list
+
+    d = next((d for d in department_list()["departments"] if d["id"] == body.department), None)
+    if not d or not any(body.subject in subjects for subjects in d["years"].values()):
+        raise HTTPException(400, "알릴 과목을 확인해 주세요.")
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    reporter = hmac.digest(
+        signing_key(), f"save-failure:{day}:{user_id}".encode(), "sha256"
+    ).hex()
+    saved = store.call(
+        "POST",
+        "rpc/report_save_failure",
+        body={
+            "p_reporter": reporter,
+            "p_course_key": body.department + "|" + body.subject,
+            "p_reason": body.reason,
+            "p_app_version": body.app_version,
+        },
+    ).json()
+    if not saved:
+        raise HTTPException(429, "오늘은 더 알릴 수 없어요. 내일 다시 시도해 주세요.")
+    return {"reported": True}
+
+
 @router.get("")
 def get_records(request: Request, store=Depends(accounts.account_store)):
     user_id, scope = owner(store, request)

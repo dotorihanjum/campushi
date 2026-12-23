@@ -15,8 +15,10 @@ import { LabSummary } from "../labs/parts/LabSummary.jsx";
 import { FOCUS_RING, SETTLE_MS } from "../focus.js";
 import { CreditPill, gradeText, josa, useGuard, view } from "./shared.jsx";
 import { attemptBlock, lessonAttempts } from "../lessonAttempts.js";
+import { reportFailure } from "../accountRecords.js";
 import { SAVE_MAX_MS, SAVE_MIN_MS, waitingForSave } from "../saveWait.js";
 import { Waiting } from "../Waiting.jsx";
+import { SaveFailed } from "../SaveFailed.jsx";
 
 const STEPS = ["배우기", "직접 해보기", "기록"];
 // 스크롤 영역의 아래 끝을 흐리게 한다(아래 여백 20px 안이라 끝까지 내리면 내용이 가려지지 않는다).
@@ -200,6 +202,9 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
   const [result, setResult] = useState(null);
   // 로그인 중이면 결과를 보여 주기 전에 서버 확인을 기다린다(#126). of: 어느 결과의 단계인지, stage: saveWait.js의 단계.
   const [wait, setWait] = useState({ of: null, stage: "start" });
+  // 저장에 실패한 이수를 다시 보내는 중인지(#127): ""(아님) → "loading"(서버 기록을 새로 받는 중) → "ready"(보낼 차례).
+  const [resend, setResend] = useState("");
+  const resendNow = useRef(null);
   const timer = useRef(0);
   const scroller = useRef(null);
   const heading = useRef(null);
@@ -209,7 +214,9 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
   const account = result?.accountCredit
     ? serverCreditOf(result.accountCredit, state, key, auth?.records)
     : { confirmed: true, credits: result?.credits ?? 0, again: result?.creditAgain ?? 0 };
-  const saving = !!result?.accountCredit && waitingForSave(wait.of === result ? wait.stage : "start", account.confirmed, auth?.records);
+  // 서버가 이번 이수를 거절했으면 { key, reason }(#127). 이수 화면 대신 저장 실패 화면을 보여 준다.
+  const rejected = result?.accountCredit && auth?.records?.rejectedCourse?.key === key ? auth.records.rejectedCourse : null;
+  const saving = !!resend || (!!result?.accountCredit && waitingForSave(wait.of === result ? wait.stage : "start", account.confirmed || !!rejected, auth?.records));
   useGuard(ok, nav, active);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   // #97 로그인 중이면 수업을 열 때 서버에서 체험 시도 번호를 받는다. 이 번호로 마친 이수에만 크레딧이 쌓인다.
@@ -233,6 +240,11 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
       window.clearTimeout(show);
     };
   }, [result]);
+  useEffect(() => {
+    if (resend !== "ready") return;
+    setResend("");
+    resendNow.current();
+  }, [resend]);
   // 결과를 한 번 보여 줬으면 자동 재시도가 시작돼도 저장 중 화면으로 돌아가지 않는다.
   useEffect(() => {
     if (result?.accountCredit && !saving) setWait({ of: result, stage: "shown" });
@@ -242,10 +254,10 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
     if (!moved.current) return;
     if (scroller.current) scroller.current.scrollTop = 0;
     heading.current?.focus({ preventScroll: true });
-  }, [step, result, saving]);
+  }, [step, result, saving, !!rejected]);
   useEffect(() => {
     footerAt.current = performance.now();
-  }, [step, result, saving, labOpen, labDone]);
+  }, [step, result, saving, !!rejected, labOpen, labDone]);
   // "체험 다시 해보기"를 누르면 다시 열린 체험의 시작(맨 위 체험 제목)에 초점을 둔다(#63).
   useEffect(() => {
     if (!labOpen || !retried.current) return;
@@ -295,14 +307,15 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
     );
 
   // 수업을 마친다: 성적을 매겨 남기고(재수강이면 더 좋은 성적), 다음 학년이 열렸는지·졸업했는지 알려준다.
-  const finishWith = (base, text) => {
+  // retry: 저장에 실패한 결과를 다시 보낼 때(#127) 처음에 쓴 체험 시도와 몇 번째 다시 시도인지.
+  const finishWith = (base, text, retry) => {
     window.clearTimeout(timer.current);
     const before = progressOf(base, d);
     const after = completeCourse(base, d.id, subject, text);
     if (after === base) return false;
     const got = gradeOf(base.plays[key].score);
     const progress = progressOf(after, d);
-    const used = lessonAttempts.take(key);
+    const used = retry?.used ?? lessonAttempts.take(key);
     setState(after, {
       completion: { department: d.id, subject, score: base.plays[key].score, note: text, ...(used.id ? { attempt: used.id } : {}) },
     });
@@ -321,8 +334,25 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
       // 새로 열린 학년들(체험이 있는 필수과목이 없는 학년은 함께 열린다).
       opened: progress.openYear > before.openYear ? YEARS.filter((y) => y > before.openYear && y <= progress.openYear) : null,
       graduated: progress.graduated && !before.graduated,
+      // 저장에 실패하면 같은 내용으로 다시 보낸다(#127).
+      sent: { score: base.plays[key].score, note: text, used },
+      retries: retry?.count ?? 0,
     });
     return true;
+  };
+  // 저장에 실패한 이수를 다시 보낸다(#127). 다른 기기에서 바뀐 것이 있을 수 있어 서버 기록을 먼저 새로 받고, 그 상태로 다시 매겨 보낸다.
+  const retrySave = () => {
+    moved.current = true;
+    setResend("loading");
+    Promise.resolve(auth.records.retry())
+      .catch(() => {}) // 못 받았으면 지금 가진 기록으로 보낸다. 연결이 끊긴 것은 보낼 때 알린다.
+      .then(() => setResend("ready"));
+  };
+  // 서버가 받지 않은 체험 시도 번호는 아직 쓰지 않은 것이라 그대로 보낸다. 여전히 저장할 수 없는 기록이면 실패를 다시 알린다.
+  resendNow.current = () => {
+    const { score, note, used } = result.sent;
+    const count = result.retries + 1;
+    if (!finishWith(savePlay(state, d.id, subject, game, "", score), note, { used, count })) setResult({ ...result, retries: count });
   };
   const again = () => {
     startAttempt(false);
@@ -343,6 +373,19 @@ export function Lesson({ active, nav, route, state, setState, auth }) {
           <Waiting label="저장 중…" />
         </div>
       </Screen>
+    );
+
+  if (rejected)
+    return (
+      <SaveFailed
+        header={header}
+        headingRef={heading}
+        reason={rejected.reason}
+        retried={result.retries > 0}
+        onRetry={settled(retrySave)}
+        onClose={settled(() => nav.reset(["home", "experience", "major"], "fade"))}
+        onReport={() => reportFailure(d.id, subject, rejected.reason)}
+      />
     );
 
   if (result) {
