@@ -98,6 +98,15 @@ export function accountLocked(auth, records, expectAccount) {
 export const recordsRequest = (path = "", method = "GET", body) =>
   loginRequest("/me/records" + path, method, body);
 
+// #127 저장 실패 알리기. 과목·거절 사유·앱 버전만 보낸다(시각은 서버가 남긴다). __APP_VERSION__은 vite.config.js가 넣는다.
+export const reportFailure = (department, subject, reason) =>
+  recordsRequest("/failures", "POST", {
+    department,
+    subject,
+    reason: reason.slice(0, 200),
+    app_version: typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "dev",
+  });
+
 export function captureChanges(before, after, meta = {}) {
   if (meta.reset) return [{ kind: "reset" }];
   const changes = [];
@@ -198,6 +207,8 @@ export class RecordSync {
     this.active = true;
     this.memoryOnly = false;
     this.rejectedRecord = "";
+    // #127 서버가 거절한 이수 { key: 과목 키, reason }. 그 과목을 다시 마치면(다시 시도) 지운다.
+    this.rejectedCourse = null;
     // #126 마지막으로 보낸 요청이 서버에 닿지 못했는지. 다음 응답이 올 때까지 유지해 재시도 중에도 안내가 바뀌지 않는다.
     this.offline = false;
   }
@@ -209,6 +220,7 @@ export class RecordSync {
         pending: this.queue.length,
         memoryOnly: this.memoryOnly,
         rejectedRecord: this.rejectedRecord,
+        rejectedCourse: this.rejectedCourse,
         offline: this.offline,
         doc: this.doc,
         queue: this.queue,
@@ -237,6 +249,13 @@ export class RecordSync {
     }
     if (!this.active || !this.doc)
       throw new Error("계정 기록을 먼저 불러와 주세요.");
+    if (
+      this.rejectedCourse &&
+      changes.some((op) => op.kind === "complete" && `${op.department}|${op.subject}` === this.rejectedCourse.key)
+    ) {
+      this.rejectedCourse = null;
+      this.rejectedRecord = "";
+    }
     if (this.mergeDrafts(changes)) {
       this.persist();
       this.notify("waiting");
@@ -346,7 +365,7 @@ export class RecordSync {
             index >= item.changes.length
           ) throw error;
 
-          const subject = item.changes[index].subject;
+          const { kind, department, subject } = item.changes[index];
           const remaining = item.changes.filter((_, i) => i !== index);
           // The server rejected the batch before committing anything. Keep the
           // same delivery ID so a second tab cannot commit the batch twice.
@@ -356,6 +375,7 @@ export class RecordSync {
           // Tell the student why their grade changed: the server refresh below
           // replaces the rejected local record with the saved one.
           this.rejectedRecord = `${subject ? `${subject} 기록을` : "변경 사항을"} 저장하지 못했어요. ${error.message} 저장된 기록으로 되돌렸어요.`;
+          if (kind === "complete") this.rejectedCourse = { key: `${department}|${subject}`, reason: error.message };
           needsRefresh = true;
           this.notify(this.queue.length ? "saving" : "saved");
           continue;

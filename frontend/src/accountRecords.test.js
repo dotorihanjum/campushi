@@ -403,6 +403,56 @@ test("only a request that never reached the server counts as offline, and it sta
   assert.deepEqual(seen.at(-1), ["saved", false]);
 });
 
+test("a rejected completion is kept for the result screen until that course is completed again (#127)", async () => {
+  const seen = [];
+  const complete = (subject) => ({ kind: "complete", department: "khu-cse", subject });
+  let reject = true;
+  const sync = new RecordSync({
+    storage: memory(),
+    change: (next) => seen.push(next),
+    request: async (path) => {
+      if (path && reject) throw Object.assign(new Error("저장할 수 없어요."), { status: 400, code: "record_change_rejected", changeIndex: 0 });
+      return { ...doc(), revision: seen.length + 1 };
+    },
+  });
+  await sync.open(doc());
+  sync.enqueue([complete("이산구조")]);
+  await sync.flush();
+  assert.deepEqual(seen.at(-1).rejectedCourse, { key: "khu-cse|이산구조", reason: "저장할 수 없어요." });
+  // 마이페이지 안내를 닫거나 다른 과목을 마쳐도 이 과목의 실패는 남는다.
+  sync.dismissRejected();
+  reject = false;
+  sync.enqueue([complete("선형대수")]);
+  await sync.flush();
+  assert.equal(seen.at(-1).rejectedCourse.key, "khu-cse|이산구조");
+  // 다시 시도하면 보내기 전에 지우고, 저장되면 그대로 없다.
+  sync.rejectedRecord = "이전 안내";
+  seen.length = 0;
+  sync.enqueue([complete("이산구조")]);
+  assert.equal(seen[0].rejectedCourse, null);
+  assert.equal(seen[0].rejectedRecord, "");
+  await sync.flush();
+  assert.equal(seen.at(-1).rejectedCourse, null);
+  assert.equal(seen.at(-1).phase, "saved");
+});
+
+test("a rejected note is not mistaken for a rejected completion (#127)", async () => {
+  let last;
+  const sync = new RecordSync({
+    storage: memory(),
+    change: (next) => (last = next),
+    request: async (path) => {
+      if (path) throw Object.assign(new Error("저장할 수 없어요."), { status: 400, code: "record_change_rejected", changeIndex: 0 });
+      return { ...doc(), revision: 1 };
+    },
+  });
+  await sync.open(doc());
+  sync.enqueue([{ kind: "note", department: "khu-cse", subject: "이산구조", text: "메모" }]);
+  await sync.flush();
+  assert.match(last.rejectedRecord, /이산구조/);
+  assert.equal(last.rejectedCourse, null);
+});
+
 test("withdrawal locks other tabs, skips unsent changes and clears only after the server deleted the account", async () => {
   const storage = memory();
   const sent = [];
