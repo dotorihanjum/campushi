@@ -423,7 +423,7 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(r.json()["detail"]["code"], "record_change_rejected")
 
     def report(self, headers=HEADERS, **extra):
-        body = {"department": self.id, "subject": self.subject, "reason": "열린 학년 과목만 저장할 수 있어요.", "app_version": "abc1234"}
+        body = {"department": self.id, "subject": self.subject, "reason": "입학한 학과의 열린 학년 과목만 저장할 수 있어요.", "app_version": "abc1234"}
         return self.client.post("/api/me/records/failures", json={**body, **extra}, headers=headers)
 
     def test_127_failure_report_keeps_course_reason_and_version_but_not_who(self):
@@ -448,7 +448,8 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(self.report(department="없는 학과").status_code, 400)
         self.assertEqual(self.report(reason="").status_code, 400)
         self.assertEqual(self.report(reason="가" * 201).status_code, 400)
-        self.assertEqual(self.report(app_version="<script>").status_code, 400)
+        for version in ("<script>", "hong.gildong", "ABC1234", "abc12345", ""):
+            self.assertEqual(self.report(app_version=version).status_code, 400, version)
         self.assertEqual(self.report(note="내 기록").status_code, 400)
         self.assertEqual(self.report(headers={"origin": "https://evil.example"}).status_code, 403)
         self.assertEqual(self.store.reports, {})
@@ -457,6 +458,29 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(self.report(reason="다른 사유").status_code, 429)
         with patch.object(accounts, "current_user", side_effect=accounts.AccountError(401, "로그인이 필요해요.")):
             self.assertEqual(self.report().status_code, 401)
+
+    def test_127_failure_report_keeps_only_reasons_the_server_really_sends(self):
+        planned = next(s for s in self.catalog[0]["years"]["1"] if not records.available(self.catalog[0], s))
+        complete = {"kind": "complete", "department": self.id, "subject": self.subject, "score": {"correct": 10, "total": 10}}
+
+        def rejected(change):
+            r = self.operation([change])
+            self.assertEqual(r.json()["detail"]["code"], "record_change_rejected")
+            return r.json()["detail"]["message"]
+
+        # 입학 전 과목, 체험이 없는 과목, 잘못된 점수: 이수가 거절되는 세 문구가 그대로 남는다.
+        reasons = [rejected(complete)]
+        self.operation([{"kind": "enroll", "department": self.id}])
+        reasons += [rejected({**complete, "subject": planned}), rejected({**complete, "score": {"correct": 11, "total": 10}})]
+        self.assertEqual(len(set(reasons)), 3)
+        for reason in reasons:
+            self.assertEqual(self.report(reason=reason).status_code, 200)
+        self.assertEqual({r["p_reason"] for r in self.store.reports.values()}, set(reasons))
+        # 직접 지어낸 글은 받아 주되 글은 남기지 않고, 여러 번 바꿔 보내도 한 줄이다.
+        self.store.reports.clear()
+        for reason in ("홍길동 010-1234-5678", reasons[0] + " 홍길동"):
+            self.assertEqual(self.report(reason=reason).status_code, 200)
+        self.assertEqual([r["p_reason"] for r in self.store.reports.values()], ["목록에 없는 사유"])
 
     def test_97_attempt_must_be_this_users_this_courses_unused_and_not_too_fast(self):
         self.operation([{"kind": "enroll", "department": self.id}])

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Request, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from backend import accounts
 from backend.login import signing_key, same_origin
-from backend.record_rules import empty_state, imported, apply_operation, available, course, upgraded
+from backend.record_rules import COMPLETE_REJECTIONS, NO_EXPERIENCE, empty_state, imported, apply_operation, available, course, upgraded
 
 router = APIRouter(prefix="/api/me/records")
 
@@ -104,7 +104,7 @@ def start_attempt(
     catalog = department_list()["departments"]
     d, key = course(upgraded(state, catalog), catalog, body.department, body.subject)
     if not available(d, body.subject):
-        raise HTTPException(400, "아직 체험이 없는 과목이에요.")
+        raise HTTPException(400, NO_EXPERIENCE)
     attempt = store.call(
         "POST",
         "rpc/start_lesson_attempt",
@@ -115,12 +115,17 @@ def start_attempt(
     return {"attempt": attempt}
 
 
+# 서버가 쓰지 않는 문구로 온 알리기는 받되, 보낸 글 대신 이 말을 남긴다(표에 아무 글이나 들어가지 않게).
+UNLISTED_REASON = "목록에 없는 사유"
+
+
 class FailureReport(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     department: str = Field(min_length=1, max_length=100)
     subject: str = Field(min_length=1, max_length=200)
     reason: str = Field(min_length=1, max_length=200)
-    app_version: str = Field(min_length=1, max_length=40, pattern=r"^[0-9A-Za-z._-]+$")
+    # frontend/vite.config.js가 넣는 값: 커밋 번호 앞 7자리, 로컬은 dev.
+    app_version: str = Field(pattern=r"^(dev|[0-9a-f]{7})$")
 
 
 @router.post("/failures")
@@ -145,7 +150,7 @@ def report_failure(
         body={
             "p_reporter": reporter,
             "p_course_key": body.department + "|" + body.subject,
-            "p_reason": body.reason,
+            "p_reason": body.reason if body.reason in COMPLETE_REJECTIONS else UNLISTED_REASON,
             "p_app_version": body.app_version,
         },
     ).json()
